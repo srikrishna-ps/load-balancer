@@ -1,3 +1,7 @@
+/**
+ * Backend logic: keep track of bytes processed, simulate a processing delay,
+ * and echo responses. The load balancer watches these stats to judge fairness.
+ */
 #include "server-app.h"
 #include "ns3/log.h"
 #include "ns3/inet-socket-address.h"
@@ -19,6 +23,7 @@ ServerApp::~ServerApp() { m_socket = 0; }
 
 void ServerApp::Setup(uint16_t port, Time processingDelay)
 {
+  // Each server can have a unique processing time so LRT can notice differences.
   m_port = port;
   m_processingDelay = processingDelay;
 }
@@ -53,7 +58,7 @@ void ServerApp::HandleRead(Ptr<Socket> socket)
     // simulate processing delay and echo
     uint32_t sz = packet->GetSize();
     s_totalBytes += sz;
-    AddServerBytes(m_serverId, sz);
+    AddServerBytes(m_serverId, sz); // used for external throughput logging
     Ptr<Packet> pcopy = packet->Copy();
     Simulator::Schedule(m_processingDelay, [socket, pcopy, from](){
       socket->SendTo(pcopy, 0, from);

@@ -1,6 +1,10 @@
 #ifndef SERVER_APP_H
 #define SERVER_APP_H
 
+/**
+ * The server application emulates a backend worker: it receives a UDP packet,
+ * simulates a bit of processing delay, and echoes the data back to the client.
+ */
 #include "ns3/application.h"
 #include "ns3/address.h"
 #include "ns3/ptr.h"
@@ -8,6 +12,8 @@
 #include "ns3/nstime.h"
 
 namespace ns3 {
+
+// Acts as the backend worker in the simulation.
 
 class ServerApp : public Application
 {

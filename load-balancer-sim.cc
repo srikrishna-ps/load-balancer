@@ -1,3 +1,8 @@
+/**
+ * This file is my sandbox: it wires up clients, the load balancer, and servers
+ * into a tiny topology so I can experiment with different strategies and gather
+ * the statistics shown in the report.
+ */
 #include "ns3/core-module.h"
 #include "ns3/network-module.h"
 #include "ns3/internet-module.h"
@@ -21,6 +26,7 @@ NS_LOG_COMPONENT_DEFINE("LoadBalancerSim");
 
 int main(int argc, char *argv[])
 {
+  // Default values that I usually tweak from the command line.
   uint32_t nClients = 25;
   uint32_t nServers = 5;
   double simTime = 30.0;
@@ -29,6 +35,7 @@ int main(int argc, char *argv[])
   std::string algoStr = "RR";
 
   CommandLine cmd;
+  // Giving myself runtime knobs keeps the scenario flexible during analysis.
   cmd.AddValue("nClients", "Number of clients", nClients);
   cmd.AddValue("nServers", "Number of servers", nServers);
   cmd.AddValue("simTime", "Simulation time (s)", simTime);
@@ -48,6 +55,7 @@ int main(int argc, char *argv[])
   NodeContainer servers;
   servers.Create(nServers);
 
+  // A simple star topology: every client ↔ LB ↔ server runs over identical links.
   PointToPointHelper p2p;
   p2p.SetDeviceAttribute("DataRate", StringValue("10Mbps"));
   p2p.SetChannelAttribute("Delay", StringValue("2ms"));
@@ -82,7 +90,7 @@ int main(int argc, char *argv[])
     backends.push_back(InetSocketAddress(a, serverPort));
   }
 
-  InitServerCounters(nServers);
+  InitServerCounters(nServers); // Used later for throughput tracking
 
   for (uint32_t i = 0; i < nServers; ++i) {
     Ptr<ServerApp> s = CreateObject<ServerApp>();
@@ -140,6 +148,7 @@ int main(int argc, char *argv[])
   }
 
   std::vector<uint64_t> lastServerBytes(nServers, 0);
+  // Every second I log per-server throughput to disk; handy for graphs later.
   std::function<void()> record = [&]() {
     double t_s = Simulator::Now().GetSeconds();
     double t_ms = t_s * 1000.0;

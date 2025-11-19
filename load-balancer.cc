@@ -1,3 +1,8 @@
+/**
+ * This translation unit is where the balancing logic actually lives.
+ * I treat it as the brain of the project: select a backend, forward packets,
+ * and keep track of the storytelling metrics I want to discuss in my report.
+ */
 #include "load-balancer.h"
 #include "ns3/log.h"
 #include "ns3/inet-socket-address.h"
@@ -20,6 +25,7 @@ LoadBalancerApp::~LoadBalancerApp() { m_socket = 0; }
 
 void LoadBalancerApp::Setup(uint16_t listenPort, std::vector<Address> backends, uint16_t backendPort)
 {
+  // I store the raw configuration so the app can re-use it while running.
   m_listenPort = listenPort;
   m_backends = backends;
   m_backendPort = backendPort;
@@ -41,6 +47,7 @@ void LoadBalancerApp::SetWeights(const std::vector<uint32_t>& weights)
 {
   if (weights.size() == m_backends.size())
   {
+    // WRR only makes sense when the weight vector matches the backend count.
     m_weights = weights;
     m_currentWeights = weights;  // Initialize current weights to max weights
   }
@@ -50,6 +57,7 @@ void LoadBalancerApp::StartApplication(void)
 {
   if (!m_socket)
   {
+    // One UDP socket listens to every client. Individual forwarding sockets are created ad-hoc.
     m_socket = Socket::CreateSocket(GetNode(), UdpSocketFactory::GetTypeId());
     InetSocketAddress local = InetSocketAddress(Ipv4Address::GetAny(), m_listenPort);
     m_socket->Bind(local);
@@ -74,6 +82,7 @@ uint32_t LoadBalancerApp::SelectServerIndex(const Address &client)
       return rand() % m_backends.size();
     case LC:
     {
+      // Classic least-connection scan: find the server that is currently least busy.
       uint32_t idx = 0;
       uint32_t min = m_activeConns[0];
       for (size_t i=1;i<m_activeConns.size();++i) {
@@ -237,43 +246,144 @@ void LoadBalancerApp::PrintStatistics() const
     std::cout << "\n";
   }
   std::cout << "===============================================\n\n";
-  
-  // For WRR: Verify weight distribution
-  if (m_algo == WRR && totalRequests > 0) {
-    std::cout << "WRR Verification:\n";
-    uint32_t totalWeight = 0;
-    for (size_t i = 0; i < m_weights.size(); ++i) {
-      totalWeight += m_weights[i];
+
+  DistributionMetrics metrics = ComputeDistributionMetrics(m_requestCounts);
+  PrintGeneralMetrics(metrics);
+  PrintAlgorithmVerification(metrics);
+}
+
+void LoadBalancerApp::PrintGeneralMetrics(const DistributionMetrics &metrics) const
+{
+  std::cout << "========== General Metrics ==========\n";
+  std::cout << "Total Requests: " << metrics.totalRequests << "\n";
+  if (!m_requestCounts.empty())
+  {
+    std::cout << "Mean Requests/Server: " << std::fixed << std::setprecision(2)
+              << metrics.meanRequests << "\n";
+    std::cout << "Std Dev Requests: " << metrics.standardDeviation << "\n";
+    std::cout << "Coefficient of Variation: " << std::setprecision(4)
+              << metrics.coefficientOfVariation << "\n";
+    std::cout << "Jain's Fairness Index: " << std::setprecision(4)
+              << metrics.fairnessIndex << " (1.0 = perfectly fair)\n";
+    if (metrics.totalRequests > 0)
+    {
+      std::cout << "Min Percentage: " << std::setprecision(2)
+                << metrics.minPercentage << "%, Max Percentage: "
+                << metrics.maxPercentage << "%\n";
     }
-    std::cout << "Total Weight: " << totalWeight << "\n";
-    std::cout << "Expected distribution (based on weights):\n";
-    for (size_t i = 0; i < m_backends.size(); ++i) {
-      double expectedPct = totalWeight > 0 ? (100.0 * m_weights[i] / totalWeight) : 0.0;
-      double actualPct = totalRequests > 0 ? (100.0 * m_requestCounts[i] / totalRequests) : 0.0;
-      std::cout << "  Server " << i << ": Expected " << std::fixed << std::setprecision(2) 
-                << expectedPct << "%, Actual " << actualPct << "%\n";
-    }
-    std::cout << "\n";
   }
-  
-  // For LRT: Show response time ranking
-  if (m_algo == LRT) {
-    std::cout << "LRT Verification:\n";
-    std::cout << "Servers ranked by average response time (lower is better):\n";
-    std::vector<std::pair<uint32_t, double>> rankings;
-    for (size_t i = 0; i < m_backends.size(); ++i) {
-      double avgMs = m_avgResponseTime[i].GetSeconds() * 1000.0;
-      rankings.push_back(std::make_pair(i, avgMs));
+
+  if (m_algo == LRT)
+  {
+    Time avg = ComputeSystemAverageResponse(m_avgResponseTime, m_responseCount);
+    Time min = ComputeMinResponseTime(m_avgResponseTime, m_responseCount);
+    Time max = ComputeMaxResponseTime(m_avgResponseTime, m_responseCount);
+    std::cout << "System Avg Response Time: " << std::setprecision(3)
+              << avg.GetSeconds() * 1000.0 << " ms\n";
+    std::cout << "Min Response Time: " << min.GetSeconds() * 1000.0
+              << " ms, Max Response Time: " << max.GetSeconds() * 1000.0 << " ms\n";
+    if (max.GetSeconds() > 0)
+    {
+      std::cout << "Response Time Spread: "
+                << (max.GetSeconds() - min.GetSeconds()) * 1000.0 << " ms\n";
     }
-    std::sort(rankings.begin(), rankings.end(), 
-              [](const std::pair<uint32_t, double>& a, const std::pair<uint32_t, double>& b) {
-                return a.second < b.second;
-              });
-    for (size_t i = 0; i < rankings.size(); ++i) {
-      std::cout << "  " << (i+1) << ". Server " << rankings[i].first 
-                << " - " << std::fixed << std::setprecision(3) << rankings[i].second << " ms\n";
+  }
+
+  std::cout << "=====================================\n\n";
+}
+
+void LoadBalancerApp::PrintAlgorithmVerification(const DistributionMetrics &metrics) const
+{
+  if (m_backends.empty()) return;
+
+  switch (m_algo)
+  {
+    case RR:
+    {
+      std::cout << "RR Verification:\n";
+      double ideal = 100.0 / m_backends.size();
+      for (size_t i = 0; i < m_backends.size(); ++i)
+      {
+        double actual = (metrics.totalRequests > 0)
+                            ? (100.0 * m_requestCounts[i] / metrics.totalRequests)
+                            : 0.0;
+        std::cout << "  Server " << i << ": Actual " << std::fixed << std::setprecision(2)
+                  << actual << "% vs Ideal " << ideal << "%\n";
+      }
+      std::cout << "  Fairness Index: " << std::setprecision(4) << metrics.fairnessIndex
+                << ", CV: " << metrics.coefficientOfVariation << "\n\n";
+      break;
     }
-    std::cout << "\n";
+    case LC:
+    {
+      std::cout << "Least Connection Verification:\n";
+      std::cout << "  Request Std Dev: " << std::fixed << std::setprecision(3)
+                << metrics.standardDeviation << "\n";
+      std::cout << "  Fairness Index: " << std::setprecision(4)
+                << metrics.fairnessIndex << "\n\n";
+      break;
+    }
+    case RANDOM:
+    {
+      std::cout << "Random Verification:\n";
+      double ideal = 100.0 / m_backends.size();
+      for (size_t i = 0; i < m_backends.size(); ++i)
+      {
+        double actual = (metrics.totalRequests > 0)
+                            ? (100.0 * m_requestCounts[i] / metrics.totalRequests)
+                            : 0.0;
+        std::cout << "  Server " << i << ": Actual " << std::fixed << std::setprecision(2)
+                  << actual << "% (ideal " << ideal << "%, random variance expected)\n";
+      }
+      std::cout << "  Fairness Index: " << std::setprecision(4) << metrics.fairnessIndex
+                << ", CV: " << metrics.coefficientOfVariation << "\n\n";
+      break;
+    }
+    case LRT:
+    {
+      std::cout << "LRT Verification:\n";
+      std::cout << "Servers ranked by average response time (lower is better):\n";
+      std::vector<std::pair<uint32_t, double>> rankings;
+      for (size_t i = 0; i < m_backends.size(); ++i)
+      {
+        double avgMs = m_avgResponseTime[i].GetSeconds() * 1000.0;
+        rankings.push_back(std::make_pair(i, avgMs));
+      }
+      std::sort(rankings.begin(), rankings.end(),
+                [](const std::pair<uint32_t, double> &a,
+                   const std::pair<uint32_t, double> &b) {
+                  return a.second < b.second;
+                });
+      for (size_t i = 0; i < rankings.size(); ++i)
+      {
+        std::cout << "  " << (i + 1) << ". Server " << rankings[i].first << " - "
+                  << std::fixed << std::setprecision(3) << rankings[i].second << " ms\n";
+      }
+      std::cout << "\n";
+      break;
+    }
+    case WRR:
+    {
+      std::cout << "WRR Verification:\n";
+      uint32_t totalWeight = 0;
+      for (auto w : m_weights) totalWeight += w;
+      std::cout << "Total Weight: " << totalWeight << "\n";
+      for (size_t i = 0; i < m_backends.size(); ++i)
+      {
+        double expectedPct =
+            totalWeight > 0 ? (100.0 * static_cast<double>(m_weights[i]) / totalWeight) : 0.0;
+        double actualPct = (metrics.totalRequests > 0)
+                               ? (100.0 * static_cast<double>(m_requestCounts[i]) /
+                                  metrics.totalRequests)
+                               : 0.0;
+        std::cout << "  Server " << i << ": Expected " << std::fixed << std::setprecision(2)
+                  << expectedPct << "%, Actual " << actualPct << "%\n";
+      }
+      std::cout << "\n";
+      break;
+    }
+    default:
+      break;
   }
 }
 
@@ -293,14 +403,14 @@ void LoadBalancerApp::HandleRead(Ptr<Socket> socket)
       packet->AddHeader(header);  // Put it back
     }
     
-    // choose server
+    // Pick whichever server best fits the currently selected algorithm.
     uint32_t idx = SelectServerIndex(from);
     Address srv = m_backends[idx];
     
     // Track request for statistics
     m_requestCounts[idx]++;
 
-    // forward packet to selected server
+    // Send the packet toward the backend over a brand new UDP socket for simplicity.
     Ptr<Socket> f = Socket::CreateSocket(GetNode(), UdpSocketFactory::GetTypeId());
     f->Connect(InetSocketAddress(InetSocketAddress::ConvertFrom(srv).GetIpv4(), m_backendPort));
     f->Send(packet);
@@ -323,7 +433,7 @@ void LoadBalancerApp::HandleRead(Ptr<Socket> socket)
       });
     }
 
-    // schedule decrement after 10ms (approximate completion)
+    // After a small delay we assume the simulated work finished and undo the LC counter.
     Simulator::Schedule(MilliSeconds(10), [this, idx]() {
       if (m_activeConns[idx] > 0) m_activeConns[idx]--;
     });

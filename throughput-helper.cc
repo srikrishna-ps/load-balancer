@@ -2,6 +2,7 @@
 #include <vector>
 #include <atomic>
 #include <cstdint>
+// Thread-safe counters so I can query bytes from anywhere without fuss.
 namespace ns3 {
 static std::vector<std::atomic<uint64_t>> *g_serverBytes = nullptr;
 static size_t g_nservers = 0;

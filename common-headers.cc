@@ -1,6 +1,7 @@
 #include "common-headers.h"
 #include "ns3/simulator.h"
 #include "ns3/log.h"
+// Straightforward serialization routines—kept verbose for transparency.
 
 namespace ns3 {
 

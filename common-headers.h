@@ -1,6 +1,10 @@
 #ifndef COMMON_HEADERS_H
 #define COMMON_HEADERS_H
 
+/**
+ * Shared packet header that carries a packet id and timestamp.
+ * Keeping it tiny makes it easy to reason about latency in the analysis.
+ */
 #include "ns3/header.h"
 #include "ns3/nstime.h"
 
